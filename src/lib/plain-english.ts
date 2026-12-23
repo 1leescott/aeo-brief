@@ -1,0 +1,541 @@
+import { subpagePath } from "./brief-view";
+import type { AuditResult, BuyerQuestion, ChangeBrief, PriorityFix, SnapshotRow, SubpageCheck } from "./types";
+
+export type ReadinessBadge = "Good" | "Needs Attention" | "Blocked";
+
+export type PlainChecklistItem = {
+  label: string;
+  badge: ReadinessBadge;
+  detail: string;
+};
+
+export type PlainPageRow = {
+  path: string;
+  status: "Working" | "Broken";
+  title: string;
+  note: string;
+  issue: boolean;
+};
+
+export type PlainFix = {
+  rank: number;
+  headline: string;
+  badge: "Quick fix" | "Medium" | "Larger fix";
+  found: string;
+  why: string;
+  todo: string;
+};
+
+export type PlainBrief = {
+  bottomLine: [string, string];
+  checklist: PlainChecklistItem[];
+  pages: PlainPageRow[];
+  pageSummary: string | null;
+  fixes: PlainFix[];
+  changeNote: string | null;
+  firstCheck: boolean;
+};
+
+const PAGE_NAMES: { test: RegExp; name: string }[] = [
+  { test: /^\/menu\/catering\/?$/i, name: "Catering page" },
+  { test: /^\/menu\/?$/i, name: "Menu page" },
+  { test: /^\/catering\/?$/i, name: "Catering page" },
+  { test: /^\/contact\/?$/i, name: "Contact page" },
+  { test: /^\/about\/?$/i, name: "About page" },
+  { test: /^\/(faq|faqs|page\/faqs)\/?$/i, name: "FAQ page" },
+  { test: /^\/(story|our-story)\/?$/i, name: "Story page" },
+  { test: /^\/blog\/?$/i, name: "Blog page" },
+  { test: /^\/follow\/?$/i, name: "Follow page" },
+];
+
+export function friendlyPageName(path: string): string {
+  const clean = path.replace(/\/$/, "") || "/";
+  for (const item of PAGE_NAMES) {
+    if (item.test.test(path) || item.test.test(clean)) return item.name;
+  }
+  if (clean === "/") return "Home page";
+  return clean;
+}
+
+function effortBadge(effort: PriorityFix["effort"]): PlainFix["badge"] {
+  if (effort === "low") return "Quick fix";
+  if (effort === "high") return "Larger fix";
+  return "Medium";
+}
+
+function botsOf(audit: AuditResult, klass: "search" | "ai_retrieval") {
+  return audit.robots.bots.filter((bot) => bot.class === klass);
+}
+
+function accessBadge(audit: AuditResult, klass: "search" | "ai_retrieval"): ReadinessBadge {
+  const bots = botsOf(audit, klass);
+  if (bots.some((bot) => bot.status === "blocked")) return "Blocked";
+  if (!audit.robots.present && audit.robots.fetch.status !== 404) return "Needs Attention";
+  if (bots.some((bot) => bot.status === "unknown" || bot.status === "partial")) return "Needs Attention";
+  return "Good";
+}
+
+function pageReadable(audit: AuditResult): boolean {
+  const status = audit.page.status ?? 0;
+  return Boolean(audit.page.htmlParsed && status >= 200 && status < 300);
+}
+
+function pageIssues(pages: SubpageCheck[]): SubpageCheck[] {
+  return pages.filter(
+    (page) =>
+      (page.status ?? 0) >= 400 ||
+      Boolean(page.error) ||
+      page.duplicateTitle ||
+      page.missingAlt >= 3 ||
+      page.anomalies.some((item) => item.includes("$0") || /missing title/i.test(item)),
+  );
+}
+
+function duplicatePartner(page: SubpageCheck, pages: SubpageCheck[], homepageTitle: string | null): string {
+  const title = page.title?.trim().toLowerCase();
+  const other = pages.find((item) => item.url !== page.url && item.title?.trim().toLowerCase() === title);
+  if (other) return friendlyPageName(subpagePath(other.url));
+  if (homepageTitle && title === homepageTitle.trim().toLowerCase()) return "Home page";
+  return "another important page";
+}
+
+function plainPageNote(page: SubpageCheck, pages: SubpageCheck[], homepageTitle: string | null): string {
+  if ((page.status ?? 0) >= 400 || page.error) return "This page did not open during the check.";
+  if (page.duplicateTitle) return `Same title as the ${duplicatePartner(page, pages, homepageTitle)}`;
+  if (page.anomalies.some((item) => item.includes("$0"))) return "A price on this page shows as zero.";
+  if (page.missingAlt >= 3) return `${page.missingAlt} images have no short description.`;
+  if (!page.title) return "This page has no visible title.";
+  return "Looks distinct and reachable.";
+}
+
+function businessInfoItem(audit: AuditResult): PlainChecklistItem {
+  if (!audit.page.htmlParsed) {
+    return {
+      label: "Business info easy for AI to read",
+      badge: "Needs Attention",
+      detail: "The homepage could not be read, so business details could not be checked.",
+    };
+  }
+  if (audit.structuredData.jsonLdBlockCount === 0) {
+    return {
+      label: "Business info easy for AI to read",
+      badge: "Needs Attention",
+      detail: "Missing — search tools have to guess your core business details.",
+    };
+  }
+  const faqBit = audit.content.faqPresent || audit.structuredData.types.includes("FAQPage")
+    ? "key business details and FAQs are structured so AI tools can read them accurately"
+    : "key business details are structured so AI tools can read them";
+  if (audit.structuredData.missingFields.length) {
+    return {
+      label: "Business info easy for AI to read",
+      badge: "Needs Attention",
+      detail: `Partial — ${faqBit}, but some official profile or contact details are still missing.`,
+    };
+  }
+  return {
+    label: "Business info easy for AI to read",
+    badge: "Good",
+    detail: `Clear — ${faqBit}.`,
+  };
+}
+
+function keyPagesItem(audit: AuditResult): PlainChecklistItem {
+  const pages = audit.subpages?.checked ?? [];
+  if (!audit.subpages?.enabled) {
+    return {
+      label: "Key pages checked",
+      badge: "Needs Attention",
+      detail: "Important pages were not checked in this run.",
+    };
+  }
+  if (pages.length === 0) {
+    return {
+      label: "Key pages checked",
+      badge: "Needs Attention",
+      detail: "No important extra pages were found to check.",
+    };
+  }
+  const issues = pageIssues(pages);
+  if (issues.length === 0) {
+    return {
+      label: "Key pages checked",
+      badge: "Good",
+      detail: `${pages.length} important pages checked — all look distinct and reachable.`,
+    };
+  }
+  return {
+    label: "Key pages checked",
+    badge: "Needs Attention",
+    detail: `${pages.length} important pages checked — ${issues.length} issue${issues.length === 1 ? "" : "s"} found.`,
+  };
+}
+
+function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
+  const title = fix.title.toLowerCase();
+  const pages = audit.subpages?.checked ?? [];
+  const dupes = pages.filter((page) => page.duplicateTitle);
+  const catering = dupes.find((page) => /catering/i.test(page.url));
+  const menu = dupes.find((page) => /\/menu\/?$/i.test(subpagePath(page.url)));
+
+  if (title.includes("distinct titles") || title.includes("page title")) {
+    const found =
+      catering && menu
+        ? "Your Catering page currently uses the same page title as your Menu page."
+        : dupes.length
+          ? `${dupes.map((page) => friendlyPageName(subpagePath(page.url))).join(" and ")} share the same page title.`
+          : "Two important pages are using the same page title.";
+    return {
+      rank: fix.rank,
+      headline:
+        catering && menu ? "Give your Catering page its own clear page title" : "Give each important page its own clear title",
+      badge: effortBadge(fix.effort),
+      found,
+      why: "When two pages share a title, Google and AI search tools have a harder time pointing customers to the right page.",
+      todo:
+        catering && menu
+          ? "Give the Catering page a unique title that clearly says it is the catering page."
+          : "Give each of those pages a unique title that says what the page is about.",
+    };
+  }
+  if (title.includes("readable") || title.includes("could not")) {
+    return {
+      rank: fix.rank,
+      headline: "Make sure the public website opens normally",
+      badge: effortBadge(fix.effort),
+      found: "The homepage did not open cleanly during this check.",
+      why: "If customers and search tools cannot open the page, nothing else on the site can be found or recommended.",
+      todo: "Ask your web person to make the public homepage load normally for visitors and search tools.",
+    };
+  }
+  if (title.includes("google and bing") || title.includes("traditional search") || title.includes("let google")) {
+    return {
+      rank: fix.rank,
+      headline: "Let Google and other search tools read your website",
+      badge: effortBadge(fix.effort),
+      found: "Your search settings currently block traditional search tools from reading the site.",
+      why: "If Google cannot read the site, customers searching for you are less likely to find the business.",
+      todo: "Ask your web person to allow Google and other traditional search tools to read the public pages.",
+    };
+  }
+  if (title.includes("ai search")) {
+    return {
+      rank: fix.rank,
+      headline: "Let AI search assistants read the pages you want recommended",
+      badge: effortBadge(fix.effort),
+      found: "Your search settings currently block AI search assistants from reading the site.",
+      why: "If those assistants cannot read the pages, they cannot use your site when a customer asks for a recommendation.",
+      todo: "Ask your web person to allow AI search assistants to read the public pages you want customers to find.",
+    };
+  }
+  if (title.includes("https") || title.includes("secure")) {
+    return {
+      rank: fix.rank,
+      headline: "Turn on the secure version of your website",
+      badge: effortBadge(fix.effort),
+      found: "The public site is not using a secure connection.",
+      why: "Customers and search tools treat a secure site as the normal, trustworthy version of the business.",
+      todo: "Ask your web person to turn on the secure site address and send visitors there automatically.",
+    };
+  }
+  if (title.includes("social and directory") || title.includes("official") || title.includes("business card") || title.includes("identity card") || title.includes("missing business")) {
+    const missingProfiles = audit.structuredData.missingFields.some((field) => field.endsWith(".sameAs"));
+    return {
+      rank: fix.rank,
+      headline: missingProfiles
+        ? "Connect your official social and directory profiles"
+        : "Make your core business details easy for search tools to read",
+      badge: effortBadge(fix.effort),
+      found: missingProfiles
+        ? "The site does not clearly connect its official social and directory profiles."
+        : "Search tools cannot reliably read the core facts about this business from the page.",
+      why: "When those details are unclear, Google and AI search tools have to guess the business name, place, and official profiles.",
+      todo: missingProfiles
+        ? "Ask your web person to add the official social and directory profile links to the site's business details."
+        : "Ask your web person to publish the business name, website, and official profile links in a form search tools can read.",
+    };
+  }
+  if (title.includes("questions customers") || title.includes("faq")) {
+    return {
+      rank: fix.rank,
+      headline: "Answer the questions customers actually ask",
+      badge: effortBadge(fix.effort),
+      found: "The checked page does not clearly answer common customer questions.",
+      why: "AI search tools are more likely to recommend a page that states the question and gives a direct, factual answer.",
+      todo: "Add a short FAQ with real customer questions and a few plain sentences answering each one.",
+    };
+  }
+  if (title.includes("who publishes") || title.includes("hours, phone")) {
+    return {
+      rank: fix.rank,
+      headline: audit.input.businessType === "publisher" ? "Say who publishes this site and how readers can follow it" : "Put hours, phone, address, and prices in visible page text",
+      badge: effortBadge(fix.effort),
+      found: "Some facts a customer would look for are not written clearly on the checked page.",
+      why: "Customers and AI search tools rely on those facts being easy to read, not hidden in images or other sites.",
+      todo: "Add those facts in plain text on the homepage, footer, or about page.",
+    };
+  }
+  if (title.includes("clear title") || title.includes("main heading")) {
+    return {
+      rank: fix.rank,
+      headline: "Give the homepage a clear title and one main heading",
+      badge: effortBadge(fix.effort),
+      found: "The homepage is missing a clear title or main heading.",
+      why: "The title is one of the first things search tools store when deciding what a page is about.",
+      todo: "Set a short homepage title and one main heading that name the business and what it offers.",
+    };
+  }
+  if (title.includes("sitemap") || title.includes("find the key pages")) {
+    return {
+      rank: fix.rank,
+      headline: "Publish a page list so search tools can find the important pages",
+      badge: effortBadge(fix.effort),
+      found: "The site does not publish a list of its important pages.",
+      why: "Without that list, search tools can miss menu, contact, or FAQ pages even when the homepage works.",
+      todo: "Ask your web person to publish a page list and point search tools to it.",
+    };
+  }
+  if (title.includes("images")) {
+    return {
+      rank: fix.rank,
+      headline: "Add short descriptions to important images",
+      badge: effortBadge(fix.effort),
+      found: "Several important images have no short description.",
+      why: "Search tools cannot see pictures, so a missing description hides facts that customers would otherwise read.",
+      todo: "Add a short factual description to each informative image.",
+    };
+  }
+  if (title.includes("preferred") || title.includes("canonical")) {
+    return {
+      rank: fix.rank,
+      headline: "Choose one preferred address for the homepage",
+      badge: effortBadge(fix.effort),
+      found: "The homepage does not declare one preferred address.",
+      why: "If the same page can be reached at more than one address, search tools may split attention across those copies.",
+      todo: "Ask your web person to mark one homepage address as the preferred one.",
+    };
+  }
+  if (title.includes("$0") || title.includes("zero")) {
+    return {
+      rank: fix.rank,
+      headline: "Correct prices that show as zero",
+      badge: effortBadge(fix.effort),
+      found: "A key menu or product page shows a price of zero.",
+      why: "A zero price is a factual error that customers and AI search tools can repeat.",
+      todo: "Replace the zero prices with the real price, or remove the item.",
+    };
+  }
+  if (title.includes("cannot read") || title.includes("repair key")) {
+    return {
+      rank: fix.rank,
+      headline: "Repair important pages that did not open",
+      badge: effortBadge(fix.effort),
+      found: "At least one important page did not open during the check.",
+      why: "A menu, FAQ, or contact page that fails to open cannot help a customer or a search tool.",
+      todo: "Ask your web person to restore those pages so they open normally.",
+    };
+  }
+  return {
+    rank: fix.rank,
+    headline: "Make this page clearer for customers and search tools",
+    badge: effortBadge(fix.effort),
+    found: "This check found a cleanup item on the public website.",
+    why: "Clear, accurate pages are easier for customers to find in Google and AI search.",
+    todo: "Ask your web person to review this item and make the public page clearer.",
+  };
+}
+
+function bottomLine(audit: AuditResult, fixes: PlainFix[]): [string, string] {
+  const cleanups = fixes.length;
+  const cleanupBit =
+    cleanups === 0
+      ? "with no urgent cleanup showing up in this check"
+      : `with ${cleanups} ${fixes.every((fix) => fix.badge === "Quick fix") ? "quick " : ""}cleanup${cleanups === 1 ? "" : "s"} to make`;
+
+  if (!pageReadable(audit)) {
+    return [
+      "Your website did not open cleanly during this check, so customers and search tools may not be able to read it.",
+      "Start by making the public homepage load normally before any other cleanup.",
+    ];
+  }
+  if (accessBadge(audit, "search") === "Blocked") {
+    return [
+      "Your website opens, but traditional search tools are currently blocked from reading it.",
+      "Until that block is removed, customers searching on Google are less likely to find the business.",
+    ];
+  }
+  if (accessBadge(audit, "ai_retrieval") === "Blocked") {
+    return [
+      `Your website is open to Google, but AI search assistants are currently blocked from reading it, ${cleanupBit}.`,
+      "Until that block is removed, those assistants cannot use your pages when a customer asks for a recommendation.",
+    ];
+  }
+
+  const first = fixes[0];
+  const second = first
+    ? `${first.found} ${first.why}`
+    : "The important pages we checked look reachable and clearly labeled.";
+  return [`Your website is healthy and open to Google and AI search tools, ${cleanupBit}.`, second];
+}
+
+function ownerVisibleChange(item: { area: string; summary: string }): boolean {
+  const text = `${item.area} ${item.summary}`.toLowerCase();
+  return !(
+    text.includes("llms") ||
+    /(gptbot|claudebot|google-extended|ccbot|bytespider|training)/i.test(text)
+  );
+}
+
+export function plainChangeNote(brief: ChangeBrief | null): string | null {
+  if (!brief) return null;
+  const improved = brief.improved.filter(ownerVisibleChange);
+  const regressed = brief.regressed.filter(ownerVisibleChange);
+  const changed = brief.changed.filter(ownerVisibleChange);
+  if (improved.length === 0 && regressed.length === 0 && changed.length === 0) {
+    return "Nothing important changed since the last check.";
+  }
+  if (regressed.length === 0 && improved.length === 0) {
+    return "No customer-facing search problems appeared or cleared since the last check.";
+  }
+  const bits = [];
+  if (improved.length) bits.push(`${improved.length} item${improved.length === 1 ? "" : "s"} improved`);
+  if (regressed.length) bits.push(`${regressed.length} item${regressed.length === 1 ? "" : "s"} got worse`);
+  return `Since the last check, ${bits.join(" and ")}.`;
+}
+
+export function buildPlainBrief(audit: AuditResult, brief: ChangeBrief | null, firstCheck = false): PlainBrief {
+  const fixes = audit.priorityFixes.map((fix) => plainFix(fix, audit));
+  const pages = (audit.subpages?.checked ?? []).map((page) => {
+    const path = subpagePath(page.url);
+    const broken = (page.status ?? 0) >= 400 || Boolean(page.error) || page.status == null;
+    const note = plainPageNote(page, audit.subpages?.checked ?? [], audit.page.title);
+    return {
+      path,
+      status: broken ? "Broken" : "Working",
+      title: page.title ?? "No title",
+      note,
+      issue: broken || page.duplicateTitle || note !== "Looks distinct and reachable.",
+    } satisfies PlainPageRow;
+  });
+  const searchBadge = accessBadge(audit, "search");
+  const aiBadge = accessBadge(audit, "ai_retrieval");
+  const loadBadge: ReadinessBadge = !audit.page.status || audit.page.status >= 400 || audit.page.error
+    ? "Blocked"
+    : pageReadable(audit) && audit.page.https
+      ? "Good"
+      : "Needs Attention";
+
+  return {
+    bottomLine: bottomLine(audit, fixes),
+    checklist: [
+      {
+        label: "Website loads cleanly & securely",
+        badge: loadBadge,
+        detail:
+          loadBadge === "Good"
+            ? "The homepage opened normally on a secure connection."
+            : loadBadge === "Blocked"
+              ? "The homepage did not open during this check."
+              : "The homepage opened, but the connection or page content needs a closer look.",
+      },
+      {
+        label: "Open to traditional search",
+        badge: searchBadge,
+        detail:
+          searchBadge === "Good"
+            ? "Google and other traditional search tools are allowed to read the public pages."
+            : searchBadge === "Blocked"
+              ? "Traditional search tools are blocked from reading the public pages."
+              : "Search access could not be confirmed from the site's public settings.",
+      },
+      {
+        label: "Open to AI search assistants",
+        badge: aiBadge,
+        detail:
+          aiBadge === "Good"
+            ? "AI search assistants are allowed to read the pages you want recommended."
+            : aiBadge === "Blocked"
+              ? "AI search assistants are blocked, so they cannot read the site when a customer asks for a recommendation."
+              : "AI search access could not be confirmed from the site's public settings.",
+      },
+      businessInfoItem(audit),
+      keyPagesItem(audit),
+    ],
+    pages,
+    pageSummary: pages.length
+      ? keyPagesItem(audit).detail
+      : audit.subpages?.enabled
+        ? "No important extra pages were found to check."
+        : null,
+    fixes,
+    changeNote: plainChangeNote(brief),
+    firstCheck: firstCheck && !brief,
+  };
+}
+
+export function plainBriefMarkdown(args: {
+  domain: string;
+  latest: SnapshotRow;
+  previous: SnapshotRow | null;
+  brief: ChangeBrief | null;
+  questions: BuyerQuestion[];
+}): string {
+  const plain = buildPlainBrief(args.latest.audit, args.brief);
+  const lines: string[] = [];
+  lines.push(`# ${args.latest.business_name || args.domain}`);
+  lines.push("");
+  lines.push(`${args.domain} · ${args.latest.audited_at}${args.previous ? ` · prior check ${args.previous.audited_at}` : ""}`);
+  lines.push("");
+  lines.push("Based on a live check of your website's public pages and search settings—not estimated traffic or paid ad data.");
+  lines.push("");
+  lines.push("## Bottom line");
+  lines.push("");
+  lines.push(plain.bottomLine[0]);
+  lines.push(plain.bottomLine[1]);
+  lines.push("");
+  if (plain.changeNote) {
+    lines.push("## What changed");
+    lines.push("");
+    lines.push(plain.changeNote);
+    lines.push("");
+  } else if (!args.previous) {
+    lines.push("## First check");
+    lines.push("");
+    lines.push("This is the first saved check for this website.");
+    lines.push("");
+  }
+  lines.push("## Search readiness");
+  lines.push("");
+  for (const item of plain.checklist) {
+    lines.push(`- ${item.label}: ${item.badge}. ${item.detail}`);
+  }
+  lines.push("");
+  if (plain.pages.length) {
+    lines.push("## Key pages");
+    lines.push("");
+    for (const page of plain.pages) {
+      lines.push(`- ${page.path} · ${page.status} · ${page.title} · ${page.note}`);
+    }
+    lines.push("");
+  }
+  lines.push("## Top fixes");
+  lines.push("");
+  if (plain.fixes.length === 0) lines.push("No cleanup items were ranked from this check.");
+  for (const fix of plain.fixes) {
+    lines.push(`### ${fix.rank}. ${fix.headline} (${fix.badge})`);
+    lines.push(`What we found: ${fix.found}`);
+    lines.push(`Why it matters: ${fix.why}`);
+    lines.push(`What to do: ${fix.todo}`);
+    lines.push("");
+  }
+  const reviewed = args.questions.filter((question) => question.readiness !== "Not Checked");
+  if (reviewed.length) {
+    lines.push("## Questions you checked");
+    lines.push("");
+    for (const question of reviewed) {
+      lines.push(`- [${question.readiness}] ${question.question}${question.notes ? ` — ${question.notes}` : ""}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
