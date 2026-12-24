@@ -465,23 +465,52 @@ function bottomLine(audit: AuditResult, fixes: PlainFix[]): [string, string] {
       "Start by making the public homepage load normally before any other cleanup.",
     ];
   }
-  if (accessBadge(audit, "search") === "Blocked") {
+  const search = accessBadge(audit, "search");
+  const ai = accessBadge(audit, "ai_retrieval");
+  const first = fixes[0];
+  const second = first
+    ? `${first.found} ${first.why}`
+    : "The important pages we checked look reachable and clearly labeled.";
+
+  if (search === "Blocked" && ai === "Blocked") {
+    return [
+      `Your website opens, but Google and AI search assistants are currently blocked from reading it, ${cleanupBit}.`,
+      "Until those blocks are removed, customers searching for the business are less likely to find it.",
+    ];
+  }
+  if (search === "Blocked") {
     return [
       "Your website opens, but traditional search tools are currently blocked from reading it.",
       "Until that block is removed, customers searching on Google are less likely to find the business.",
     ];
   }
-  if (accessBadge(audit, "ai_retrieval") === "Blocked") {
+  if (ai === "Blocked") {
     return [
-      `Your website is open to Google, but AI search assistants are currently blocked from reading it, ${cleanupBit}.`,
+      search === "Good"
+        ? `Your website is open to Google, but AI search assistants are currently blocked from reading it, ${cleanupBit}.`
+        : `Your website loads cleanly, but AI search assistants are blocked and Google access could not be confirmed from public settings, ${cleanupBit}.`,
       "Until that block is removed, those assistants cannot use your pages when a customer asks for a recommendation.",
     ];
   }
+  if (search === "Needs Attention" && ai === "Needs Attention") {
+    return [
+      `Your website loads cleanly, though search and AI access could not be confirmed from public settings, ${cleanupBit}.`,
+      second,
+    ];
+  }
+  if (search === "Needs Attention") {
+    return [
+      `Your website loads cleanly, though Google access could not be confirmed from public settings, ${cleanupBit}.`,
+      second,
+    ];
+  }
+  if (ai === "Needs Attention") {
+    return [
+      `Your website loads cleanly and is open to Google, though AI search access could not be confirmed from public settings, ${cleanupBit}.`,
+      second,
+    ];
+  }
 
-  const first = fixes[0];
-  const second = first
-    ? `${first.found} ${first.why}`
-    : "The important pages we checked look reachable and clearly labeled.";
   return [`Your website is healthy and open to Google and AI search tools, ${cleanupBit}.`, second];
 }
 

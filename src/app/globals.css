@@ -360,6 +360,12 @@ button:disabled { opacity: 0.6; cursor: wait; }
 .baseline-grid { display: grid; gap: 0; }
 .subpage-note { margin-bottom: 8px; }
 .subpage-table .pill { margin-right: 4px; }
+.page-note {
+  color: var(--rust);
+  text-transform: none;
+  letter-spacing: 0;
+  font-family: inherit;
+}
 
 .pillars > *,
 .section,

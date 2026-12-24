@@ -21,7 +21,9 @@ const HINTS: { re: RegExp; score: number }[] = [
 
 const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|zip|mp4|css|js|xml)(\?|$)/i;
 const SKIP_PATH =
-  /(?:^|\/)(?:wp-admin|wp-login\.php|wp-json|xmlrpc\.php|cart|checkout|login|log-in|signin|sign-in|signup|sign-up|create-account|register|reset|password|account|my-account|accessibility(?:-[^/?#]*)?|privacy(?:-[^/?#]*)?|terms(?:-[^/?#]*)?|cookies?|legal|disclaimer|jobs?|careers?|feed|cdn-cgi|tag|category|author)(?:\/|$)/i;
+  /(?:^|\/)(?:wp-admin|wp-login\.php|wp-json|xmlrpc\.php|cart|checkout|login|log-in|signin|sign-in|signup|sign-up|create-account|register|reset|password|account|my-account|accessibility(?:-[^/?#]*)?|privacy(?:-[^/?#]*)?|terms(?:-[^/?#]*)?|cookies?|legal|disclaimer|feed|cdn-cgi|tag|category|author)(?:\/|$)/i;
+const SKIP_JOBS =
+  /(?:^|[\/_-])(?:jobs?|careers?|hiring|employment)(?:[\/_-]|$)|(?:^|\/)join[-_]?(?:our|the)[-_]?team(?:\/|$)/i;
 const SKIP_ACCOUNT_APP = /(?:^|\/)m\/(?:login|create|create-account|reset|account|bookings)(?:\/|$)/i;
 const STATE =
   "al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|ia|id|il|in|ks|ky|la|ma|md|me|mi|mn|mo|ms|mt|nc|nd|ne|nh|nj|nm|nv|ny|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|va|vt|wa|wi|wv|wy";
@@ -43,7 +45,7 @@ function segments(path: string): string[] {
 
 function skipped(url: string): boolean {
   const path = pathOf(url);
-  return SKIP_EXT.test(url) || SKIP_PATH.test(path) || SKIP_ACCOUNT_APP.test(path) || /sitemap/i.test(url);
+  return SKIP_EXT.test(url) || SKIP_PATH.test(path) || SKIP_JOBS.test(path) || SKIP_ACCOUNT_APP.test(path) || /sitemap/i.test(url);
 }
 
 function scoreCandidate(url: string, text: string): number {
@@ -70,17 +72,40 @@ function sameSite(url: string, domain: string): boolean {
   }
 }
 
-function locationScope(homepageUrl: string): string | null {
-  const first = segments(pathOf(homepageUrl))[0];
-  if (!first) return null;
-  if (LOCATION_SLUG.test(first) || /nations/i.test(first)) return first.toLowerCase();
-  return null;
+type LocationScope = { prefix: string; slug: string };
+
+function locationLike(segment: string): boolean {
+  return LOCATION_SLUG.test(segment) || /nations/i.test(segment);
 }
 
-function catalogParent(path: string, scope: string | null): string | null {
+function locationScope(homepageUrl: string): LocationScope | null {
+  const parts = segments(pathOf(homepageUrl));
+  const index = parts.findIndex((part) => locationLike(part));
+  if (index < 0) return null;
+  return {
+    prefix: parts.slice(0, index + 1).join("/").toLowerCase(),
+    slug: parts[index].toLowerCase(),
+  };
+}
+
+function inLocationScope(path: string, scope: LocationScope): boolean {
+  const clean = path.replace(/\/$/, "").toLowerCase() || "/";
+  return clean === `/${scope.prefix}` || clean.startsWith(`/${scope.prefix}/`);
+}
+
+function siblingLocation(path: string, scope: LocationScope): boolean {
+  const parts = segments(path).map((part) => part.toLowerCase());
+  if (parts.some((part) => part !== scope.slug && locationLike(part))) return true;
+  const prefixParts = scope.prefix.split("/");
+  if (prefixParts.length < 2) return false;
+  const parent = prefixParts.slice(0, -1);
+  return parts.length > parent.length && parent.every((part, index) => parts[index] === part) && parts[parent.length] !== scope.slug;
+}
+
+function catalogParent(path: string, scope: LocationScope | null): string | null {
   const parts = segments(path);
   if (parts.length < 2) return null;
-  if (scope && parts[0]?.toLowerCase() === scope) return null;
+  if (scope && inLocationScope(path, scope)) return null;
   const leaf = parts[parts.length - 1] ?? "";
   if (CORE_LEAF.test(leaf) || /(?:^|-)(menu|about|contact|faq|hours)$/i.test(leaf)) return null;
   return parts.slice(0, -1).join("/").toLowerCase();
@@ -130,9 +155,9 @@ export function pickSubpageUrls(args: {
       if (fromNav) score += 18;
       if (lowPriority.has(key) && score < 60) score -= 25;
       if (scope) {
-        const first = (segments(pathOf(normalized))[0] ?? "").toLowerCase();
-        if (first === scope) score += 45;
-        else if (LOCATION_SLUG.test(first)) return;
+        const path = pathOf(normalized);
+        if (siblingLocation(path, scope)) return;
+        if (inLocationScope(path, scope)) score += 45;
       }
       scored.set(key, Math.max(scored.get(key) ?? 0, score));
     } catch {

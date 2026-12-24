@@ -59,7 +59,7 @@ export function OwnerBrief({ brief }: { brief: PlainBrief }) {
                     <td className="mono">{page.path}</td>
                     <td>{page.status}</td>
                     <td>{page.title}</td>
-                    <td>{page.issue ? <span className="pill pill-warn">{page.note}</span> : page.note}</td>
+                    <td>{page.issue ? <span className="page-note">{page.note}</span> : page.note}</td>
                   </tr>
                 ))}
               </tbody>

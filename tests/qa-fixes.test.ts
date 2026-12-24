@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parseHtml } from "../src/lib/html";
 import { buildPlainBrief, plainChangeNote } from "../src/lib/plain-english";
@@ -31,6 +32,9 @@ function auditFixture(overrides: {
   h1?: string[];
   facts?: AuditResult["content"]["facts"];
   missingFields?: string[];
+  robotsPresent?: boolean;
+  robotsStatus?: number;
+  bots?: AuditResult["robots"]["bots"];
 }): AuditResult {
   const url = overrides.url ?? "https://example.com/";
   const status = overrides.status ?? 200;
@@ -57,10 +61,10 @@ function auditFixture(overrides: {
       htmlParsed: overrides.htmlParsed ?? status < 400,
     },
     robots: {
-      fetch: fetchRecord("https://example.com/robots.txt"),
-      present: true,
+      fetch: fetchRecord("https://example.com/robots.txt", overrides.robotsStatus ?? 200),
+      present: overrides.robotsPresent ?? true,
       sitemapsDeclared: [],
-      bots: [],
+      bots: overrides.bots ?? [],
       excerpt: null,
     },
     sitemap: {
@@ -478,5 +482,142 @@ describe("accuracy and copy polish", () => {
     };
     assert.equal(plainChangeNote(brief), "Nothing important changed since the last check.");
     assert.equal(plainChangeNote({ ...brief, changed: [] }), "Nothing important changed since the last check.");
+  });
+});
+
+describe("report credibility fixes", () => {
+  it("does not call a site open to Google and AI search when public access could not be confirmed", () => {
+    const brief = buildPlainBrief(
+      auditFixture({
+        robotsPresent: false,
+        robotsStatus: 200,
+        bots: [
+          {
+            name: "Googlebot",
+            class: "search",
+            purpose: "search",
+            status: "unknown",
+            matchedGroup: null,
+            matchedRule: null,
+            pathChecked: "/",
+          },
+          {
+            name: "OAI-SearchBot",
+            class: "ai_retrieval",
+            purpose: "ai",
+            status: "unknown",
+            matchedGroup: null,
+            matchedRule: null,
+            pathChecked: "/",
+          },
+        ],
+        fixes: [
+          {
+            rank: 1,
+            title: "Answer the questions customers actually ask, in plain language",
+            impact: "faq",
+            effort: "medium",
+            exactFix: "add faq",
+            evidence: "homepage",
+          },
+          {
+            rank: 2,
+            title: "Connect your official social and directory profiles (`Organization.sameAs`)",
+            impact: "profiles",
+            effort: "low",
+            exactFix: "add profiles",
+            evidence: "sameAs",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(brief.bottomLine[0], /could not be confirmed from public settings/);
+    assert.doesNotMatch(brief.bottomLine[0], /open to Google and AI search tools/);
+    assert.doesNotMatch(JSON.stringify(brief), /robots\.txt|Googlebot|crawler/i);
+  });
+
+  it("keeps a blocked search case distinct from an unconfirmed one", () => {
+    const brief = buildPlainBrief(
+      auditFixture({
+        bots: [
+          {
+            name: "Googlebot",
+            class: "search",
+            purpose: "search",
+            status: "blocked",
+            matchedGroup: "*",
+            matchedRule: "Disallow: /",
+            pathChecked: "/",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(brief.bottomLine[0], /blocked from reading it/);
+    assert.doesNotMatch(brief.bottomLine[0], /open to Google and AI search tools/);
+  });
+
+  it("excludes prefixed job slugs and sibling location pages", () => {
+    const jobs = pickSubpageUrls({
+      homepageUrl: "https://www.zenblossombodywork.com/",
+      domain: "zenblossombodywork.com",
+      homepageHtml: `<a href="/nashville-jobs">Jobs</a><a href="/pricing">Pricing</a><a href="/join-our-team">Join</a>`,
+      sitemapXml: sitemap([
+        "https://www.zenblossombodywork.com/nashville-jobs",
+        "https://www.zenblossombodywork.com/careers",
+        "https://www.zenblossombodywork.com/hiring",
+        "https://www.zenblossombodywork.com/employment",
+        "https://www.zenblossombodywork.com/pricing",
+        "https://www.zenblossombodywork.com/about-us",
+      ]),
+      extraSitemapXml: [],
+    });
+    assert.equal(jobs.some((url) => /job|career|hiring|employment|join-our-team/i.test(url)), false);
+    assert.ok(jobs.some((url) => url.includes("/pricing")));
+
+    const locations = pickSubpageUrls({
+      homepageUrl: "https://thecarcarecenter.com/locations/nashville-tn/",
+      domain: "thecarcarecenter.com",
+      homepageHtml: `<a href="/locations/nashville-tn/services/">Services</a><a href="/about-us/">About</a>`,
+      sitemapXml: sitemap([
+        "https://thecarcarecenter.com/locations/nashville-tn/services/",
+        "https://thecarcarecenter.com/locations/nashville-tn/contact-us/",
+        "https://thecarcarecenter.com/locations/pegram-tn/",
+        "https://thecarcarecenter.com/about-us/",
+        "https://thecarcarecenter.com/contact-us/",
+      ]),
+      extraSitemapXml: [],
+    });
+    assert.equal(locations.some((url) => url.includes("/locations/pegram-tn")), false);
+    assert.ok(locations.some((url) => url.includes("/locations/nashville-tn/services")));
+    assert.ok(locations.some((url) => url.includes("/about-us")));
+  });
+
+  it("keeps key-page issue notes in sentence case", () => {
+    const brief = buildPlainBrief(
+      auditFixture({
+        subpages: [
+          {
+            url: "https://example.com/our-story/",
+            status: 200,
+            title: "Our Story",
+            duplicateTitle: false,
+            schemaTypes: [],
+            missingAlt: 3,
+            anomalies: [],
+            error: null,
+          },
+        ],
+      }),
+      null,
+    );
+    assert.equal(brief.pages[0]?.note, "3 images have no short description.");
+    const owner = readFileSync(new URL("../src/components/OwnerBrief.tsx", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../src/app/globals.css", import.meta.url), "utf8");
+    assert.match(owner, /className="page-note"/);
+    assert.doesNotMatch(owner, /pill pill-warn">\{page\.note\}/);
+    assert.match(css, /\.page-note\s*\{[^}]*text-transform:\s*none/);
+    assert.match(css, /\.pill\s*\{[^}]*text-transform:\s*uppercase/);
   });
 });
