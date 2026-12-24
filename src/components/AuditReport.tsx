@@ -104,6 +104,10 @@ export function AuditReport({ audit, example }: { audit: AuditResult; example?: 
 
       <section className="section">
         <h2>2. Structured data and entity clarity</h2>
+        {!audit.page.htmlParsed ? (
+          <p>The homepage could not be read, so structured business details could not be checked.</p>
+        ) : (
+          <>
         <p>JSON-LD blocks: {audit.structuredData.jsonLdBlockCount}. Invalid blocks: {audit.structuredData.invalidJsonLdCount}.</p>
         <p>Types: {audit.structuredData.types.join(", ") || "none"}</p>
         {audit.structuredData.missingFields.length ? (
@@ -136,10 +140,15 @@ export function AuditReport({ audit, example }: { audit: AuditResult; example?: 
             </tbody>
           </table>
         </div>
+          </>
+        )}
       </section>
 
       <section className="section">
         <h2>3. Answer-first content and citability</h2>
+        {!audit.page.htmlParsed ? (
+          <p>The homepage could not be read, so the title, headings, and page facts could not be checked.</p>
+        ) : (
         <div className="table-wrap">
           <table>
             <tbody>
@@ -164,6 +173,7 @@ export function AuditReport({ audit, example }: { audit: AuditResult; example?: 
             </tbody>
           </table>
         </div>
+        )}
       </section>
 
       <section className="section">

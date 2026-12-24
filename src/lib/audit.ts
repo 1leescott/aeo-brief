@@ -761,12 +761,21 @@ function rankFixes(audit: AuditResult): PriorityFix[] {
     });
   }
   if (audit.page.htmlParsed && (audit.content.h1.length === 0 || !audit.page.title)) {
+    const missingTitle = !audit.page.title;
+    const missingHeading = audit.content.h1.length === 0;
     fixes.push({
       rank: 0,
-      title: "Give the page a clear title and one main heading",
+      title:
+        missingTitle && missingHeading
+          ? "Give the page a clear title and one main heading"
+          : missingHeading
+            ? "Give the page one main heading"
+            : "Give the page a clear title",
       impact: "The title and H1 are the first strings most retrieval systems store.",
       effort: "low",
-      exactFix: `Set <title> and a single H1 that name the business, the offer, and the place${audit.input.location ? ` (${audit.input.location})` : ""}.`,
+      exactFix: missingHeading && !missingTitle
+        ? `Add a single H1 that names the business, the offer, and the place${audit.input.location ? ` (${audit.input.location})` : ""}.`
+        : `Set <title>${missingHeading ? " and a single H1" : ""} that name the business, the offer, and the place${audit.input.location ? ` (${audit.input.location})` : ""}.`,
       evidence: `Title: ${audit.page.title ?? "(missing)"}; H1 count: ${audit.content.h1.length}.`,
     });
   }

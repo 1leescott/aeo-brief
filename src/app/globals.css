@@ -485,7 +485,7 @@ pre.brief {
     background: white;
     overflow: visible;
     font-size: 10.5pt;
-    line-height: 1.28;
+    line-height: 1.22;
   }
   .no-print, .print\:hidden, .scroll-hint { display: none !important; }
   .wrap { width: 100%; }
@@ -512,14 +512,15 @@ pre.brief {
   }
   .brief-print h3, .fix h3 { font-size: 11pt; margin: 0; }
   .brief-scope, .lede, .summary-value, .fix p, .owner-brief p, .bottom-line p { font-size: 9.5pt; }
-  .ready-item { padding: 3px 6px; }
-  .ready-list { gap: 4px; }
-  .bottom-line { padding: 5px 8px; margin: 4px 0; }
-  .owner-brief .panel { padding: 5px 0 2px; }
-  .owner-brief h2 { font-size: 12.5pt; margin-bottom: 3px; }
-  .owner-brief h3 { font-size: 10.5pt; }
-  .owner-brief .fix { padding: 4px 0; }
-  .owner-brief .fix p { margin-top: 1px; }
+  .ready-item { padding: 2px 6px; }
+  .ready-list { gap: 2px; }
+  .bottom-line { padding: 4px 8px; margin: 3px 0; }
+  .owner-brief .panel { padding: 3px 0 1px; }
+  .owner-brief h2 { font-size: 12pt; margin-bottom: 2px; }
+  .owner-brief h3 { font-size: 10pt; }
+  .owner-brief .fix { padding: 2px 0; }
+  .owner-brief .fix p { margin-top: 0; }
+  .brief-print .owner-brief p, .brief-print .fix p { font-size: 9pt; line-height: 1.2; }
   .summary-grid { gap: 5px; }
   .summary-cell { padding: 4px 6px; }
   .summary-value { margin: 2px 0 3px; }

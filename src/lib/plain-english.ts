@@ -171,6 +171,64 @@ function keyPagesItem(audit: AuditResult): PlainChecklistItem {
   };
 }
 
+function duplicateTitleFound(dupes: SubpageCheck[], homepageTitle: string | null): string {
+  const names = [...new Set(dupes.map((page) => friendlyPageName(subpagePath(page.url))))];
+  if (names.length === 1) {
+    const page = dupes[0];
+    const sameAsHome = Boolean(
+      homepageTitle && page.title && page.title.trim().toLowerCase() === homepageTitle.trim().toLowerCase(),
+    );
+    return sameAsHome
+      ? `Your ${names[0]} uses the same page title as your Home page.`
+      : `Your ${names[0]} uses the same page title as another important page.`;
+  }
+  if (names.length === 2) return `Your ${names[0]} and ${names[1]} share the same page title.`;
+  if (names.length > 2) {
+    return `Your ${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]} share the same page title.`;
+  }
+  return "Two important pages are using the same page title.";
+}
+
+function workingPages(audit: AuditResult): SubpageCheck[] {
+  return (audit.subpages?.checked ?? []).filter((page) => (page.status ?? 0) > 0 && (page.status ?? 0) < 400 && !page.error);
+}
+
+function checkedFaqPage(audit: AuditResult): SubpageCheck | null {
+  return (
+    workingPages(audit).find((page) => {
+      const path = subpagePath(page.url);
+      return /faq/i.test(path) || /faq/i.test(page.title ?? "") || page.schemaTypes.includes("FAQPage");
+    }) ?? null
+  );
+}
+
+function checkedPricingPage(audit: AuditResult): SubpageCheck | null {
+  return (
+    workingPages(audit).find((page) => {
+      const path = subpagePath(page.url);
+      return /pric/i.test(path) || /pric|fees/i.test(page.title ?? "");
+    }) ?? null
+  );
+}
+
+function missingHomepageFacts(audit: AuditResult): string[] {
+  const facts = audit.content.facts;
+  const publisher = audit.input.businessType === "publisher";
+  if (publisher) return [];
+  return [
+    !facts.hours && audit.input.businessType !== "ecommerce" ? "hours" : null,
+    !facts.phone && audit.input.businessType !== "ecommerce" ? "phone number" : null,
+    !facts.address && audit.input.businessType !== "ecommerce" ? "street address" : null,
+    !facts.pricing ? "prices" : null,
+  ].filter((item): item is string => Boolean(item));
+}
+
+function joinFacts(items: string[]): string {
+  if (items.length === 1) return items[0];
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
   const title = fix.title.toLowerCase();
   const pages = audit.subpages?.checked ?? [];
@@ -182,9 +240,7 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
     const found =
       catering && menu
         ? "Your Catering page currently uses the same page title as your Menu page."
-        : dupes.length
-          ? `${dupes.map((page) => friendlyPageName(subpagePath(page.url))).join(" and ")} share the same page title.`
-          : "Two important pages are using the same page title.";
+        : duplicateTitleFound(dupes, audit.page.title);
     return {
       rank: fix.rank,
       headline:
@@ -198,7 +254,7 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
           : "Give each of those pages a unique title that says what the page is about.",
     };
   }
-  if (title.includes("readable") || title.includes("could not")) {
+  if (title.includes("public page readable") || title.includes("could not be fetched") || title.includes("could not be read")) {
     return {
       rank: fix.rank,
       headline: "Make sure the public website opens normally",
@@ -240,47 +296,98 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
   }
   if (title.includes("social and directory") || title.includes("official") || title.includes("business card") || title.includes("identity card") || title.includes("missing business")) {
     const missingProfiles = audit.structuredData.missingFields.some((field) => field.endsWith(".sameAs"));
+    const partialDetails = audit.structuredData.jsonLdBlockCount > 0;
     return {
       rank: fix.rank,
       headline: missingProfiles
         ? "Connect your official social and directory profiles"
-        : "Make your core business details easy for search tools to read",
+        : "Make your core business details easy for Google and AI search tools to read",
       badge: effortBadge(fix.effort),
       found: missingProfiles
         ? "The site does not clearly connect its official social and directory profiles."
-        : "Search tools cannot reliably read the core facts about this business from the page.",
-      why: "When those details are unclear, Google and AI search tools have to guess the business name, place, and official profiles.",
+        : partialDetails
+          ? "Some core business details are already published, but a few are still missing or incomplete."
+          : "The homepage does not clearly publish the core facts about this business.",
+      why: "When those details are unclear, Google and AI search tools have to guess the business name, place, and contact facts.",
       todo: missingProfiles
         ? "Ask your web person to add the official social and directory profile links to the site's business details."
-        : "Ask your web person to publish the business name, website, and official profile links in a form search tools can read.",
+        : partialDetails
+          ? "Ask your web person to fill in the missing business details so search tools can read the full set."
+          : "Ask your web person to publish the business name, location, and contact details in a form search tools can read.",
     };
   }
   if (title.includes("questions customers") || title.includes("faq")) {
+    const faqPage = checkedFaqPage(audit);
+    const faqLabel = faqPage && (/faq/i.test(subpagePath(faqPage.url)) || /faq/i.test(faqPage.title ?? ""))
+      ? "Your FAQ page is available"
+      : "A checked page already answers customer questions";
     return {
       rank: fix.rank,
-      headline: "Answer the questions customers actually ask",
+      headline: faqPage ? "Make your customer answers easy to find on the homepage" : "Answer the questions customers actually ask",
       badge: effortBadge(fix.effort),
-      found: "The checked page does not clearly answer common customer questions.",
+      found: faqPage
+        ? `${faqLabel}, but the homepage does not clearly answer common customer questions.`
+        : "The homepage does not clearly answer common customer questions.",
       why: "AI search tools are more likely to recommend a page that states the question and gives a direct, factual answer.",
-      todo: "Add a short FAQ with real customer questions and a few plain sentences answering each one.",
+      todo: faqPage
+        ? "Put the top customer questions and short answers on the homepage, and keep those answers easy for search tools to read."
+        : "Add a short FAQ with real customer questions and a few plain sentences answering each one.",
     };
   }
-  if (title.includes("who publishes") || title.includes("hours, phone")) {
+  if (title.includes("who publishes") || title.includes("hours, phone") || title.includes("visible page text") || title.includes("homepage facts")) {
+    if (audit.input.businessType === "publisher") {
+      return {
+        rank: fix.rank,
+        headline: "Say who publishes this site and how readers can follow it",
+        badge: effortBadge(fix.effort),
+        found: "The homepage does not clearly say who publishes the site or how readers can follow it.",
+        why: "Readers and search tools rely on those facts being easy to read, not hidden in images or other sites.",
+        todo: "Add the publisher name and a clear contact or follow path in plain text on the homepage.",
+      };
+    }
+    const pricingPage = checkedPricingPage(audit);
+    const missing = missingHomepageFacts(audit).filter((item) => !(item === "prices" && pricingPage));
+    const named = missing.length ? joinFacts(missing) : "a few customer facts";
+    const pricingNote = pricingPage && !audit.content.facts.pricing ? " Prices are on your Pricing page." : "";
     return {
       rank: fix.rank,
-      headline: audit.input.businessType === "publisher" ? "Say who publishes this site and how readers can follow it" : "Put hours, phone, address, and prices in visible page text",
+      headline: missing.length ? `Put your ${named} in visible homepage text` : "Make homepage customer facts easy to see",
       badge: effortBadge(fix.effort),
-      found: "Some facts a customer would look for are not written clearly on the checked page.",
-      why: "Customers and AI search tools rely on those facts being easy to read, not hidden in images or other sites.",
-      todo: "Add those facts in plain text on the homepage, footer, or about page.",
+      found: `The homepage does not clearly show your ${named}.${pricingNote}`,
+      why: "Customers and AI search tools rely on those facts being easy to read on the homepage, not only on another page or in an image.",
+      todo: missing.length
+        ? `Add your ${named} in plain text on the homepage, footer, or about page.`
+        : "Keep the homepage facts easy to read, and make sure prices stay clear on the pricing page.",
     };
   }
   if (title.includes("clear title") || title.includes("main heading")) {
+    const missingTitle = !audit.page.title?.trim();
+    const missingHeading = audit.content.h1.length === 0;
+    if (missingHeading && !missingTitle) {
+      return {
+        rank: fix.rank,
+        headline: "Give the homepage one clear main heading",
+        badge: effortBadge(fix.effort),
+        found: "The homepage has a clear title, but it does not have one main heading.",
+        why: "A main heading tells customers and search tools what the page is about as soon as it opens.",
+        todo: "Add one main heading that names the business and what it offers.",
+      };
+    }
+    if (missingTitle && !missingHeading) {
+      return {
+        rank: fix.rank,
+        headline: "Give the homepage a clear title",
+        badge: effortBadge(fix.effort),
+        found: "The homepage is missing a clear title.",
+        why: "The title is one of the first things search tools store when deciding what a page is about.",
+        todo: "Set a short homepage title that names the business and what it offers.",
+      };
+    }
     return {
       rank: fix.rank,
       headline: "Give the homepage a clear title and one main heading",
       badge: effortBadge(fix.effort),
-      found: "The homepage is missing a clear title or main heading.",
+      found: "The homepage is missing a clear title and a main heading.",
       why: "The title is one of the first things search tools store when deciding what a page is about.",
       todo: "Set a short homepage title and one main heading that name the business and what it offers.",
     };
@@ -390,12 +497,8 @@ export function plainChangeNote(brief: ChangeBrief | null): string | null {
   if (!brief) return null;
   const improved = brief.improved.filter(ownerVisibleChange);
   const regressed = brief.regressed.filter(ownerVisibleChange);
-  const changed = brief.changed.filter(ownerVisibleChange);
-  if (improved.length === 0 && regressed.length === 0 && changed.length === 0) {
+  if (improved.length === 0 && regressed.length === 0) {
     return "Nothing important changed since the last check.";
-  }
-  if (regressed.length === 0 && improved.length === 0) {
-    return "No customer-facing search problems appeared or cleared since the last check.";
   }
   const bits = [];
   if (improved.length) bits.push(`${improved.length} item${improved.length === 1 ? "" : "s"} improved`);

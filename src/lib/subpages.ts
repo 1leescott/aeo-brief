@@ -13,13 +13,21 @@ const HINTS: { re: RegExp; score: number }[] = [
   { re: /\/(services|service)(\/|$)/i, score: 92 },
   { re: /\/(pricing|prices|rates)(\/|$)/i, score: 90 },
   { re: /\/(faq|faqs|questions)(\/|$)/i, score: 88 },
-  { re: /\/(about|our-story|story)(\/|$)/i, score: 82 },
-  { re: /\/(contact|location|locations|hours|visit)(\/|$)/i, score: 80 },
+  { re: /\/(about|about-us|our-story|story)(\/|$)/i, score: 82 },
+  { re: /\/(contact|contact-us|location|locations|hours|visit)(\/|$)/i, score: 80 },
   { re: /\/(order|ordering|shop|products)(\/|$)/i, score: 74 },
   { re: /\/(blog|articles|guides)(\/|$)/i, score: 60 },
 ];
 
-const SKIP = /\.(pdf|jpe?g|png|gif|webp|svg|zip|mp4|css|js|xml)(\?|$)|\/(wp-admin|cart|checkout|login|account|tag|category|author|feed|cdn-cgi)\b|sitemap/i;
+const SKIP_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|zip|mp4|css|js|xml)(\?|$)/i;
+const SKIP_PATH =
+  /(?:^|\/)(?:wp-admin|wp-login\.php|wp-json|xmlrpc\.php|cart|checkout|login|log-in|signin|sign-in|signup|sign-up|create-account|register|reset|password|account|my-account|accessibility(?:-[^/?#]*)?|privacy(?:-[^/?#]*)?|terms(?:-[^/?#]*)?|cookies?|legal|disclaimer|jobs?|careers?|feed|cdn-cgi|tag|category|author)(?:\/|$)/i;
+const SKIP_ACCOUNT_APP = /(?:^|\/)m\/(?:login|create|create-account|reset|account|bookings)(?:\/|$)/i;
+const STATE =
+  "al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|ia|id|il|in|ks|ky|la|ma|md|me|mi|mn|mo|ms|mt|nc|nd|ne|nh|nj|nm|nv|ny|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|va|vt|wa|wi|wv|wy";
+const LOCATION_SLUG = new RegExp(`(?:^|-)(?:${STATE})$`, "i");
+const CORE_LEAF =
+  /^(about|about-us|our-story|story|contact|contact-us|menu|menus|food-menu|drink-menu|faq|faqs|hours|visit|services|service|catering|pricing|prices)$/i;
 
 function pathOf(url: string): string {
   try {
@@ -29,18 +37,27 @@ function pathOf(url: string): string {
   }
 }
 
+function segments(path: string): string[] {
+  return path.split("/").filter(Boolean);
+}
+
+function skipped(url: string): boolean {
+  const path = pathOf(url);
+  return SKIP_EXT.test(url) || SKIP_PATH.test(path) || SKIP_ACCOUNT_APP.test(path) || /sitemap/i.test(url);
+}
+
 function scoreCandidate(url: string, text: string): number {
   const path = pathOf(url);
   if (path === "/" || path === "") return -1;
-  if (SKIP.test(url)) return -1;
+  if (skipped(url)) return -1;
   let score = 10;
   for (const hint of HINTS) {
     if (hint.re.test(path) || hint.re.test(text)) score = Math.max(score, hint.score);
   }
-  if (text && /menu|catering|service|pricing|faq|about|contact|hours|order/i.test(text)) {
+  if (text && /menu|catering|service|pricing|faq|about|contact|hours|order|visit/i.test(text)) {
     score += 8;
   }
-  const depth = path.split("/").filter(Boolean).length;
+  const depth = segments(path).length;
   if (depth > 3) score -= 12;
   return score;
 }
@@ -48,6 +65,34 @@ function scoreCandidate(url: string, text: string): number {
 function sameSite(url: string, domain: string): boolean {
   try {
     return domainKey(url) === domain;
+  } catch {
+    return false;
+  }
+}
+
+function locationScope(homepageUrl: string): string | null {
+  const first = segments(pathOf(homepageUrl))[0];
+  if (!first) return null;
+  if (LOCATION_SLUG.test(first) || /nations/i.test(first)) return first.toLowerCase();
+  return null;
+}
+
+function catalogParent(path: string, scope: string | null): string | null {
+  const parts = segments(path);
+  if (parts.length < 2) return null;
+  if (scope && parts[0]?.toLowerCase() === scope) return null;
+  const leaf = parts[parts.length - 1] ?? "";
+  if (CORE_LEAF.test(leaf) || /(?:^|-)(menu|about|contact|faq|hours)$/i.test(leaf)) return null;
+  return parts.slice(0, -1).join("/").toLowerCase();
+}
+
+function samePage(url: string, homepageUrl: string): boolean {
+  try {
+    const left = normalizePublicUrl(url);
+    const right = normalizePublicUrl(homepageUrl);
+    const leftPath = left.pathname.replace(/\/$/, "") || "/";
+    const rightPath = right.pathname.replace(/\/$/, "") || "/";
+    return domainKey(left) === domainKey(right) && leftPath === rightPath;
   } catch {
     return false;
   }
@@ -62,6 +107,7 @@ export function pickSubpageUrls(args: {
   lowPriorityUrls?: string[];
 }): string[] {
   const scored = new Map<string, number>();
+  const scope = locationScope(args.homepageUrl);
   const lowPriority = new Set(
     (args.lowPriorityUrls ?? []).map((url) => {
       try {
@@ -77,11 +123,17 @@ export function pickSubpageUrls(args: {
       if (parsed.search) return;
       const normalized = parsed.toString();
       if (!sameSite(normalized, args.domain)) return;
+      if (samePage(normalized, args.homepageUrl)) return;
       const key = normalized.replace(/\/$/, "") || normalized;
       let score = scoreCandidate(normalized, text);
       if (score < 0) return;
       if (fromNav) score += 18;
       if (lowPriority.has(key) && score < 60) score -= 25;
+      if (scope) {
+        const first = (segments(pathOf(normalized))[0] ?? "").toLowerCase();
+        if (first === scope) score += 45;
+        else if (LOCATION_SLUG.test(first)) return;
+      }
       scored.set(key, Math.max(scored.get(key) ?? 0, score));
     } catch {
       /* skip unsafe or invalid */
@@ -100,10 +152,19 @@ export function pickSubpageUrls(args: {
     }
   }
 
-  return [...scored.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, MAX_SUBPAGES)
-    .map(([url]) => url);
+  const ranked = [...scored.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const candidatePaths = new Set(ranked.map(([url]) => pathOf(url).replace(/\/$/, "").toLowerCase() || "/"));
+  const picked: string[] = [];
+  const catalogParents = new Set<string>();
+  for (const [url, score] of ranked) {
+    if (picked.length >= MAX_SUBPAGES) break;
+    if (score < 0) continue;
+    const parent = catalogParent(pathOf(url), scope);
+    if (parent && (catalogParents.has(parent) || candidatePaths.has(`/${parent}`))) continue;
+    if (parent) catalogParents.add(parent);
+    picked.push(url);
+  }
+  return picked;
 }
 
 async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -146,12 +207,16 @@ export async function checkSubpages(args: {
     } else if (fetched.error) {
       anomalies.push(fetched.error);
     }
+    const finalUrl = fetched.finalUrl || url;
+    if (skipped(finalUrl)) {
+      return null;
+    }
     const duplicateTitle = Boolean(
       title && args.homepageTitle && title.trim().toLowerCase() === args.homepageTitle.trim().toLowerCase(),
     );
     if (duplicateTitle) anomalies.push("Title duplicates the homepage title");
     return {
-      url: fetched.finalUrl || url,
+      url: finalUrl,
       status: fetched.status,
       title,
       duplicateTitle,
@@ -162,13 +227,14 @@ export async function checkSubpages(args: {
     } satisfies SubpageCheck;
   });
 
+  const kept = checks.filter((check): check is SubpageCheck => check !== null);
   const titles = new Map<string, number>();
-  for (const check of checks) {
+  for (const check of kept) {
     const key = check.title?.trim().toLowerCase();
     if (!key) continue;
     titles.set(key, (titles.get(key) ?? 0) + 1);
   }
-  return checks.map((check) => {
+  return kept.map((check) => {
     const key = check.title?.trim().toLowerCase();
     if (key && (titles.get(key) ?? 0) > 1 && !check.duplicateTitle) {
       return {

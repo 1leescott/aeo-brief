@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import type { AnyNode } from "domhandler";
 import type { JsonLdEntity } from "./types";
 
 const BOILERPLATE_ALT = /^(image|img|photo|picture|icon|logo|banner|spacer|graphic|untitled|placeholder|dsc_?\d+|img_?\d+|image\d+)$/i;
@@ -76,6 +77,19 @@ function visibleText($: cheerio.CheerioAPI): string {
   return $("body").text().replace(/\s+/g, " ").trim();
 }
 
+function cleanMetaValue(value: string | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed || /^(null|undefined|none|n\/a)$/i.test(trimmed)) return null;
+  return trimmed;
+}
+
+function headingText($: cheerio.CheerioAPI, el: AnyNode): string {
+  const clone = $(el).clone();
+  clone.find("img, svg, i, script, style, noscript").remove();
+  clone.find(".off-screen, .sr-only, .visually-hidden, .screen-reader-text, .visuallyhidden, [aria-hidden='true']").remove();
+  return clone.text().replace(/\s+/g, " ").trim();
+}
+
 export function parseHtml(html: string, pageUrl: string): ParsedHtml {
   const $ = cheerio.load(html);
   const title = $("title").first().text().replace(/\s+/g, " ").trim() || null;
@@ -87,14 +101,14 @@ export function parseHtml(html: string, pageUrl: string): ParsedHtml {
   const openGraph: Record<string, string> = {};
   $('meta[property^="og:"]').each((_, el) => {
     const prop = $(el).attr("property");
-    const content = $(el).attr("content");
-    if (prop && content) openGraph[prop] = content.trim();
+    const content = cleanMetaValue($(el).attr("content"));
+    if (prop && content) openGraph[prop] = content;
   });
   const twitter: Record<string, string> = {};
   $('meta[name^="twitter:"]').each((_, el) => {
     const name = $(el).attr("name");
-    const content = $(el).attr("content");
-    if (name && content) twitter[name] = content.trim();
+    const content = cleanMetaValue($(el).attr("content"));
+    if (name && content) twitter[name] = content;
   });
 
   const nodes: Record<string, unknown>[] = [];
@@ -143,16 +157,16 @@ export function parseHtml(html: string, pageUrl: string): ParsedHtml {
   }
 
   const h1 = $("h1")
-    .map((_, el) => $(el).text().replace(/\s+/g, " ").trim())
+    .map((_, el) => headingText($, el))
     .get()
     .filter(Boolean)
     .slice(0, 12);
   const h2 = $("h2")
-    .map((_, el) => $(el).text().replace(/\s+/g, " ").trim())
+    .map((_, el) => headingText($, el))
     .get()
     .filter(Boolean)
     .slice(0, 24);
-  const headings = [...h1, ...h2, ...$("h3").map((_, el) => $(el).text().replace(/\s+/g, " ").trim()).get()];
+  const headings = [...h1, ...h2, ...$("h3").map((_, el) => headingText($, el)).get()];
   const questionHeadings = headings.filter((h) => /\?$/.test(h) || /^(who|what|when|where|why|how|do|does|can|is|are|should)\b/i.test(h)).slice(0, 16);
 
   const faqPresent =
