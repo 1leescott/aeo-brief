@@ -24,6 +24,8 @@ const SKIP_PATH =
   /(?:^|\/)(?:wp-admin|wp-login\.php|wp-json|xmlrpc\.php|cart|checkout|login|log-in|signin|sign-in|signup|sign-up|create-account|register|reset|password|account|my-account|accessibility(?:-[^/?#]*)?|privacy(?:-[^/?#]*)?|terms(?:-[^/?#]*)?|cookies?|legal|disclaimer|feed|cdn-cgi|tag|category|author)(?:\/|$)/i;
 const SKIP_JOBS =
   /(?:^|[\/_-])(?:jobs?|careers?|hiring|employment)(?:[\/_-]|$)|(?:^|\/)join[-_]?(?:our|the)[-_]?team(?:\/|$)/i;
+const SKIP_CONFIRM =
+  /(?:^|\/)(?:[^/]*[-_])?(?:booking-confirmation|order-confirmation|thank-you|thankyou|thanks|confirmation|receipt|success)(?:[-_][^/]*)?(?:\/|$)/i;
 const SKIP_ACCOUNT_APP = /(?:^|\/)m\/(?:login|create|create-account|reset|account|bookings)(?:\/|$)/i;
 const STATE =
   "al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|ia|id|il|in|ks|ky|la|ma|md|me|mi|mn|mo|ms|mt|nc|nd|ne|nh|nj|nm|nv|ny|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|va|vt|wa|wi|wv|wy";
@@ -45,7 +47,14 @@ function segments(path: string): string[] {
 
 function skipped(url: string): boolean {
   const path = pathOf(url);
-  return SKIP_EXT.test(url) || SKIP_PATH.test(path) || SKIP_JOBS.test(path) || SKIP_ACCOUNT_APP.test(path) || /sitemap/i.test(url);
+  return (
+    SKIP_EXT.test(url) ||
+    SKIP_PATH.test(path) ||
+    SKIP_JOBS.test(path) ||
+    SKIP_CONFIRM.test(path) ||
+    SKIP_ACCOUNT_APP.test(path) ||
+    /sitemap/i.test(url)
+  );
 }
 
 function scoreCandidate(url: string, text: string): number {

@@ -1,4 +1,5 @@
 import { subpagePath } from "./brief-view";
+import { expectsPostedPrices } from "./questions";
 import type { AuditResult, BuyerQuestion, ChangeBrief, PriorityFix, SnapshotRow, SubpageCheck } from "./types";
 
 export type ReadinessBadge = "Good" | "Needs Attention" | "Blocked";
@@ -80,6 +81,17 @@ function pageReadable(audit: AuditResult): boolean {
   return Boolean(audit.page.htmlParsed && status >= 200 && status < 300);
 }
 
+function securityBlockedCheck(audit: AuditResult): boolean {
+  const status = audit.page.status ?? 0;
+  const blob = `${audit.page.note ?? ""} ${audit.page.error ?? ""} ${audit.page.title ?? ""}`;
+  const challenge = /cloudflare|bot-challenge|just a moment|challenge-platform|checking your browser|attention required/i.test(blob);
+  return status === 403 || challenge;
+}
+
+function postedPricesExpected(audit: AuditResult): boolean {
+  return expectsPostedPrices(audit.input.businessType, audit.input.niche, audit.input.businessName);
+}
+
 function pageIssues(pages: SubpageCheck[]): SubpageCheck[] {
   return pages.filter(
     (page) =>
@@ -127,10 +139,16 @@ function businessInfoItem(audit: AuditResult): PlainChecklistItem {
     ? "key business details and FAQs are structured so AI tools can read them accurately"
     : "key business details are structured so AI tools can read them";
   if (audit.structuredData.missingFields.length) {
+    const missingProfiles = audit.structuredData.missingFields.some((field) => field.endsWith(".sameAs"));
+    const profileBit = missingProfiles
+      ? audit.content.socialLinksVisible
+        ? "the social or directory links on the page aren't connected in the behind-the-scenes business details"
+        : "your social or directory profiles aren't tied into the behind-the-scenes business details"
+      : "some official profile or contact details are still missing";
     return {
       label: "Business info easy for AI to read",
       badge: "Needs Attention",
-      detail: `Partial — ${faqBit}, but some official profile or contact details are still missing.`,
+      detail: `Partial — ${faqBit}, but ${profileBit}.`,
     };
   }
   return {
@@ -219,7 +237,7 @@ function missingHomepageFacts(audit: AuditResult): string[] {
     !facts.hours && audit.input.businessType !== "ecommerce" ? "hours" : null,
     !facts.phone && audit.input.businessType !== "ecommerce" ? "phone number" : null,
     !facts.address && audit.input.businessType !== "ecommerce" ? "street address" : null,
-    !facts.pricing ? "prices" : null,
+    postedPricesExpected(audit) && !facts.pricing ? "prices" : null,
   ].filter((item): item is string => Boolean(item));
 }
 
@@ -255,6 +273,16 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
     };
   }
   if (title.includes("public page readable") || title.includes("could not be fetched") || title.includes("could not be read")) {
+    if (securityBlockedCheck(audit)) {
+      return {
+        rank: fix.rank,
+        headline: "Confirm search tools and AI assistants can still read the site",
+        badge: effortBadge(fix.effort),
+        found: "Your site's security settings blocked this automated visibility check.",
+        why: "A security setting can stop this check even when the public site still works for customers.",
+        todo: "Ask your web person to confirm that legitimate search tools and AI assistants aren't being blocked too.",
+      };
+    }
     return {
       rank: fix.rank,
       headline: "Make sure the public website opens normally",
@@ -296,6 +324,7 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
   }
   if (title.includes("social and directory") || title.includes("official") || title.includes("business card") || title.includes("identity card") || title.includes("missing business")) {
     const missingProfiles = audit.structuredData.missingFields.some((field) => field.endsWith(".sameAs"));
+    const visibleProfiles = Boolean(audit.content.socialLinksVisible);
     const partialDetails = audit.structuredData.jsonLdBlockCount > 0;
     return {
       rank: fix.rank,
@@ -304,13 +333,19 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
         : "Make your core business details easy for Google and AI search tools to read",
       badge: effortBadge(fix.effort),
       found: missingProfiles
-        ? "The site does not clearly connect its official social and directory profiles."
+        ? visibleProfiles
+          ? "Social or directory links are on the page, but those profiles aren't connected in the behind-the-scenes business details that search and AI tools read."
+          : "Your social or directory profiles aren't tied into the behind-the-scenes business details that search and AI tools read."
         : partialDetails
           ? "Some core business details are already published, but a few are still missing or incomplete."
           : "The homepage does not clearly publish the core facts about this business.",
-      why: "When those details are unclear, Google and AI search tools have to guess the business name, place, and contact facts.",
+      why: missingProfiles && partialDetails
+        ? "Connecting your official profiles helps Google and AI tools confirm they belong to the same business instead of treating them as separate listings."
+        : "When those details are unclear, Google and AI search tools have to guess the business name, place, and contact facts.",
       todo: missingProfiles
-        ? "Ask your web person to add the official social and directory profile links to the site's business details."
+        ? visibleProfiles
+          ? "Ask your web person to connect the social and directory profiles already linked on the page to the behind-the-scenes business details."
+          : "Ask your web person to tie the official social and directory profiles into the behind-the-scenes business details."
         : partialDetails
           ? "Ask your web person to fill in the missing business details so search tools can read the full set."
           : "Ask your web person to publish the business name, location, and contact details in a form search tools can read.",
@@ -345,10 +380,10 @@ function plainFix(fix: PriorityFix, audit: AuditResult): PlainFix {
         todo: "Add the publisher name and a clear contact or follow path in plain text on the homepage.",
       };
     }
-    const pricingPage = checkedPricingPage(audit);
+    const pricingPage = postedPricesExpected(audit) ? checkedPricingPage(audit) : null;
     const missing = missingHomepageFacts(audit).filter((item) => !(item === "prices" && pricingPage));
     const named = missing.length ? joinFacts(missing) : "a few customer facts";
-    const pricingNote = pricingPage && !audit.content.facts.pricing ? " Prices are on your Pricing page." : "";
+    const pricingNote = pricingPage && postedPricesExpected(audit) && !audit.content.facts.pricing ? " Prices are on your Pricing page." : "";
     return {
       rank: fix.rank,
       headline: missing.length ? `Put your ${named} in visible homepage text` : "Make homepage customer facts easy to see",
@@ -459,6 +494,12 @@ function bottomLine(audit: AuditResult, fixes: PlainFix[]): [string, string] {
       ? "with no urgent cleanup showing up in this check"
       : `with ${cleanups} ${fixes.every((fix) => fix.badge === "Quick fix") ? "quick " : ""}cleanup${cleanups === 1 ? "" : "s"} to make`;
 
+  if (securityBlockedCheck(audit)) {
+    return [
+      "Your site's security settings blocked this automated visibility check.",
+      "It's worth confirming with your web person that legitimate search tools and AI assistants aren't being blocked too.",
+    ];
+  }
   if (!pageReadable(audit)) {
     return [
       "Your website did not open cleanly during this check, so customers and search tools may not be able to read it.",
@@ -567,7 +608,9 @@ export function buildPlainBrief(audit: AuditResult, brief: ChangeBrief | null, f
           loadBadge === "Good"
             ? "The homepage opened normally on a secure connection."
             : loadBadge === "Blocked"
-              ? "The homepage did not open during this check."
+              ? securityBlockedCheck(audit)
+                ? "Your site's security settings blocked this automated visibility check. Confirm with your web person that legitimate search tools and AI assistants aren't being blocked too."
+                : "The homepage did not open during this check."
               : "The homepage opened, but the connection or page content needs a closer look.",
       },
       {

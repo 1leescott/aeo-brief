@@ -1,6 +1,6 @@
 import { detectFacts, nameInconsistencies, parseHtml, countSitemapUrls, extractSitemapLocs } from "./html";
 import { fetchPage, fetchPublic, originOf, type FetchedBody } from "./fetcher";
-import { inferBusinessType } from "./questions";
+import { expectsPostedPrices, inferBusinessType } from "./questions";
 import { evaluateBots, parseRobots, unknownBots } from "./robots";
 import { domainKey, normalizePublicUrl } from "./ssrf";
 import { checkSubpages, pickSubpageUrls } from "./subpages";
@@ -179,6 +179,7 @@ export async function runAudit(input: {
     location,
     niche,
     businessType,
+    businessName,
   });
 
   const result: AuditResult = {
@@ -236,6 +237,7 @@ export async function runAudit(input: {
       h2: parsed?.h2 ?? [],
       questionHeadings: parsed?.questionHeadings ?? [],
       faqPresent: parsed?.faqPresent ?? false,
+      socialLinksVisible: parsed?.socialLinksVisible ?? false,
       images: parsed?.images ?? { total: 0, missingAlt: 0, emptyAlt: 0, boilerplateAlt: 0, samples: [] },
       facts,
     },
@@ -336,6 +338,7 @@ function buildFindings(args: {
   location: string | null;
   niche: string | null;
   businessType: BusinessType;
+  businessName: string | null;
 }): Finding[] {
   const findings: Finding[] = [];
   const { pageFetch, parsed, https, bots, robotsPresent, sitemapPresent, facts, inconsistencies } = args;
@@ -594,8 +597,9 @@ function buildFindings(args: {
         detail: parsed.images.samples.join("; ") || "Replace generic alt text with a factual description.",
       });
     }
-    const missingFacts = missingFactLabels(args.businessType, facts, parsed.text);
+    const missingFacts = missingFactLabels(args.businessType, facts, parsed.text, args.niche, args.businessName);
     if (missingFacts.length) {
+      const postedPrices = expectsPostedPrices(args.businessType, args.niche, args.businessName);
       findings.push({
         id: "missing-facts",
         pillar: "content",
@@ -604,7 +608,9 @@ function buildFindings(args: {
         detail:
           args.businessType === "publisher"
             ? "Publisher pages are easier to cite when the about page, author, and contact path are stated in plain text."
-            : "Answer engines cite pages that state hours, phone, address, and pricing in plain text, not only in images.",
+            : postedPrices
+              ? "Answer engines cite pages that state hours, phone, address, and pricing in plain text, not only in images."
+              : "Answer engines cite pages that state hours, phone, and address or service area in plain text, not only in images.",
       });
     }
   } else if (!pageFetch.error && (pageFetch.status ?? 0) < 400) {
@@ -624,6 +630,8 @@ function missingFactLabels(
   businessType: BusinessType,
   facts: AuditResult["content"]["facts"],
   text: string,
+  niche: string | null,
+  businessName: string | null,
 ): string[] {
   if (businessType === "publisher") {
     return [
@@ -638,15 +646,16 @@ function missingFactLabels(
       !facts.phone && !/\bcontact\b/i.test(text) ? "contact path" : null,
     ].filter((item): item is string => Boolean(item));
   }
+  const postedPrices = expectsPostedPrices(businessType, niche, businessName);
   return [
     !facts.phone ? "phone" : null,
     !facts.address ? "address" : null,
     !facts.hours ? "hours" : null,
-    !facts.pricing ? "pricing" : null,
+    postedPrices && !facts.pricing ? "pricing" : null,
   ].filter((item): item is string => Boolean(item));
 }
 
-function rankFixes(audit: AuditResult): PriorityFix[] {
+export function rankFixes(audit: AuditResult): PriorityFix[] {
   const fixes: PriorityFix[] = [];
   const retrievalBlocked = audit.robots.bots.filter((b) => b.class === "ai_retrieval" && b.status === "blocked");
   const searchBlocked = audit.robots.bots.filter((b) => b.class === "search" && b.status === "blocked");
@@ -731,6 +740,7 @@ function rankFixes(audit: AuditResult): PriorityFix[] {
   }
   const factFinding = audit.findings.find((finding) => finding.id === "missing-facts");
   const businessType = audit.input.businessType ?? "general";
+  const postedPrices = expectsPostedPrices(businessType, audit.input.niche, audit.input.businessName);
   const localMissing =
     businessType === "publisher"
       ? []
@@ -738,7 +748,7 @@ function rankFixes(audit: AuditResult): PriorityFix[] {
           !audit.content.facts.phone && businessType !== "ecommerce" ? "phone number" : null,
           !audit.content.facts.address && businessType !== "ecommerce" ? "street address" : null,
           !audit.content.facts.hours && businessType !== "ecommerce" ? "hours" : null,
-          !audit.content.facts.pricing ? "pricing or cost guidance" : null,
+          postedPrices && !audit.content.facts.pricing ? "pricing or cost guidance" : null,
         ].filter(Boolean);
   if (audit.page.htmlParsed && ((businessType === "publisher" && factFinding) || localMissing.length >= 2)) {
     const labels =
@@ -750,7 +760,9 @@ function rankFixes(audit: AuditResult): PriorityFix[] {
       title:
         businessType === "publisher"
           ? "State who publishes this site and how readers can follow it"
-          : "Put hours, phone, address, and prices in visible page text",
+          : postedPrices
+            ? "Put hours, phone, address, and prices in visible page text"
+            : "Put hours, phone, and address in visible page text",
       impact: "Citations fail when the facts a customer needs live only in images or off-page listings.",
       effort: "low",
       exactFix: `Add plain-text ${labels.join(", ")} to the audited page (header, footer, about page, or a facts block).`,

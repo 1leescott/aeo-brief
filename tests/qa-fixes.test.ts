@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { rankFixes } from "../src/lib/audit";
 import { parseHtml } from "../src/lib/html";
 import { buildPlainBrief, plainChangeNote } from "../src/lib/plain-english";
+import { expectsPostedPrices } from "../src/lib/questions";
 import type { ChangeBrief } from "../src/lib/types";
 import { pickSubpageUrls } from "../src/lib/subpages";
-import type { AuditResult, PriorityFix, SubpageCheck } from "../src/lib/types";
+import type { AuditResult, BusinessType, PriorityFix, SubpageCheck } from "../src/lib/types";
 
 function fetchRecord(url: string, status = 200) {
   return {
@@ -35,6 +37,11 @@ function auditFixture(overrides: {
   robotsPresent?: boolean;
   robotsStatus?: number;
   bots?: AuditResult["robots"]["bots"];
+  businessType?: BusinessType;
+  niche?: string | null;
+  businessName?: string | null;
+  socialLinksVisible?: boolean;
+  pageNote?: string | null;
 }): AuditResult {
   const url = overrides.url ?? "https://example.com/";
   const status = overrides.status ?? 200;
@@ -42,16 +49,17 @@ function auditFixture(overrides: {
     version: 1,
     input: {
       url,
-      businessName: "Example",
-      niche: "restaurant",
+      businessName: overrides.businessName === undefined ? "Example" : overrides.businessName,
+      niche: overrides.niche === undefined ? "restaurant" : overrides.niche,
       location: "Nashville",
-      businessType: "restaurant",
+      businessType: overrides.businessType ?? "restaurant",
       checkSubpages: true,
     },
     fetchedAt: "2026-12-24T00:00:00.000Z",
     domain: "example.com",
     page: {
       ...fetchRecord(url, status),
+      note: overrides.pageNote ?? null,
       https: true,
       title: overrides.title === undefined ? "Example" : overrides.title,
       metaDescription: null,
@@ -100,6 +108,7 @@ function auditFixture(overrides: {
       h2: [],
       questionHeadings: [],
       faqPresent: false,
+      socialLinksVisible: overrides.socialLinksVisible ?? false,
       images: { total: 0, missingAlt: 0, emptyAlt: 0, boilerplateAlt: 0, samples: [] },
       facts: overrides.facts ?? { hours: true, phone: true, address: true, pricing: true, evidence: [] },
     },
@@ -140,7 +149,7 @@ describe("plain English homepage and business-detail fixes", () => {
   it("recommends opening the homepage only when the fetch actually failed", () => {
     const brief = buildPlainBrief(
       auditFixture({
-        status: 403,
+        status: 404,
         htmlParsed: false,
         fixes: [
           {
@@ -149,7 +158,7 @@ describe("plain English homepage and business-detail fixes", () => {
             impact: "blocked",
             effort: "medium",
             exactFix: "allow",
-            evidence: "HTTP 403",
+            evidence: "HTTP 404",
           },
         ],
       }),
@@ -619,5 +628,257 @@ describe("report credibility fixes", () => {
     assert.doesNotMatch(owner, /pill pill-warn">\{page\.note\}/);
     assert.match(css, /\.page-note\s*\{[^}]*text-transform:\s*none/);
     assert.match(css, /\.pill\s*\{[^}]*text-transform:\s*uppercase/);
+  });
+});
+
+describe("root-cause copy and key-page filters", () => {
+  it("acknowledges visible social links instead of saying profiles are unlinked", () => {
+    const parsed = parseHtml(
+      `<html><body><a href="https://facebook.com/TheCarCareCenterNashville">Facebook</a><a href="https://www.yelp.com/biz/car-care">Yelp</a></body></html>`,
+      "https://thecarcarecenter.com/locations/nashville-tn/",
+    );
+    assert.equal(parsed.socialLinksVisible, true);
+
+    const visible = buildPlainBrief(
+      auditFixture({
+        jsonLdBlockCount: 1,
+        missingFields: ["LocalBusiness.sameAs"],
+        socialLinksVisible: true,
+        fixes: [
+          {
+            rank: 1,
+            title: "Connect your official social and directory profiles (`LocalBusiness.sameAs`)",
+            impact: "profiles",
+            effort: "low",
+            exactFix: "add profiles",
+            evidence: "sameAs",
+          },
+        ],
+      }),
+      null,
+    );
+    const visibleText = JSON.stringify(visible);
+    assert.match(visible.fixes[0]?.found ?? "", /links are on the page/i);
+    assert.match(visible.fixes[0]?.found ?? "", /behind-the-scenes business details/);
+    assert.match(visible.checklist.find((item) => item.label.startsWith("Business info"))?.detail ?? "", /links on the page aren't connected/i);
+    assert.doesNotMatch(visible.checklist.find((item) => item.label.startsWith("Business info"))?.detail ?? "", /but .* but /i);
+    assert.doesNotMatch(visibleText, /aren't linked|are not linked|does not clearly connect/i);
+    assert.doesNotMatch(visibleText, /sameAs|JSON-LD|schema/i);
+
+    const hidden = buildPlainBrief(
+      auditFixture({
+        jsonLdBlockCount: 1,
+        missingFields: ["Organization.sameAs"],
+        socialLinksVisible: false,
+        fixes: [
+          {
+            rank: 1,
+            title: "Connect your official social and directory profiles (`Organization.sameAs`)",
+            impact: "profiles",
+            effort: "low",
+            exactFix: "add profiles",
+            evidence: "sameAs",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(hidden.fixes[0]?.found ?? "", /aren't tied into the behind-the-scenes business details/);
+    assert.doesNotMatch(JSON.stringify(hidden), /sameAs|JSON-LD|schema/i);
+  });
+
+  it("explains sameAs-only profile gaps without saying search tools have to guess the business name", () => {
+    const profileWhy =
+      "Connecting your official profiles helps Google and AI tools confirm they belong to the same business instead of treating them as separate listings.";
+    for (const socialLinksVisible of [true, false]) {
+      const brief = buildPlainBrief(
+        auditFixture({
+          jsonLdBlockCount: 1,
+          missingFields: ["LocalBusiness.sameAs"],
+          socialLinksVisible,
+          fixes: [
+            {
+              rank: 1,
+              title: "Connect your official social and directory profiles (`LocalBusiness.sameAs`)",
+              impact: "profiles",
+              effort: "low",
+              exactFix: "add profiles",
+              evidence: "sameAs",
+            },
+          ],
+        }),
+        null,
+      );
+      assert.equal(brief.fixes[0]?.why, profileWhy);
+      assert.match(brief.bottomLine[1], /Connecting your official profiles helps Google and AI tools confirm they belong to the same business/);
+      assert.doesNotMatch(brief.bottomLine.join(" "), /have to guess the business name/);
+      assert.doesNotMatch(brief.fixes[0]?.why ?? "", /have to guess the business name/);
+    }
+
+    const missingSchema = buildPlainBrief(
+      auditFixture({
+        jsonLdBlockCount: 0,
+        fixes: [
+          {
+            rank: 1,
+            title: "Publish a machine-readable business card (LocalBusiness JSON-LD)",
+            impact: "missing",
+            effort: "medium",
+            exactFix: "add data",
+            evidence: "none",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(missingSchema.fixes[0]?.why ?? "", /have to guess the business name, place, and contact facts/);
+    assert.match(missingSchema.bottomLine[1], /have to guess the business name, place, and contact facts/);
+  });
+
+  it("does not flag missing flat prices for estimate-based local trades", () => {
+    assert.equal(expectsPostedPrices("local_service", "HVAC", "Music City Heating"), false);
+    assert.equal(expectsPostedPrices("general", "plumbing", "Example"), false);
+    assert.equal(expectsPostedPrices("local_service", "salon", "Haven Hair Company"), true);
+    assert.equal(expectsPostedPrices("restaurant", "restaurant", "Example"), true);
+    assert.equal(expectsPostedPrices("ecommerce", "shop", "Example"), true);
+
+    const hvac = auditFixture({
+      businessType: "local_service",
+      niche: "HVAC",
+      businessName: "Music City Heating",
+      facts: { hours: false, phone: false, address: true, pricing: false, evidence: [] },
+      fixes: [
+        {
+          rank: 1,
+          title: "Put hours, phone, and address in visible page text",
+          impact: "facts",
+          effort: "low",
+          exactFix: "add facts",
+          evidence: "homepage",
+        },
+      ],
+    });
+    const hvacBrief = buildPlainBrief(hvac, null);
+    assert.match(hvacBrief.fixes[0]?.headline ?? "", /hours and phone number/);
+    assert.doesNotMatch(JSON.stringify(hvacBrief.fixes[0]), /price/i);
+    assert.equal(
+      rankFixes(hvac).some((fix) => /price/i.test(`${fix.title} ${fix.exactFix}`)),
+      false,
+    );
+
+    const salon = buildPlainBrief(
+      auditFixture({
+        businessType: "local_service",
+        niche: "salon",
+        businessName: "Haven Hair Company",
+        facts: { hours: true, phone: true, address: true, pricing: false, evidence: [] },
+        fixes: [
+          {
+            rank: 1,
+            title: "Put hours, phone, address, and prices in visible page text",
+            impact: "facts",
+            effort: "low",
+            exactFix: "add facts",
+            evidence: "homepage",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(salon.fixes[0]?.headline ?? "", /prices/);
+
+    const restaurant = buildPlainBrief(
+      auditFixture({
+        facts: { hours: true, phone: true, address: true, pricing: false, evidence: [] },
+        fixes: [
+          {
+            rank: 1,
+            title: "Put hours, phone, address, and prices in visible page text",
+            impact: "facts",
+            effort: "low",
+            exactFix: "add facts",
+            evidence: "homepage",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(restaurant.fixes[0]?.headline ?? "", /prices/);
+  });
+
+  it("softens security-block wording without claiming every search tool is blocked", () => {
+    const brief = buildPlainBrief(
+      auditFixture({
+        status: 403,
+        htmlParsed: false,
+        pageNote: "The host returned HTTP 403 with a Cloudflare or bot-challenge page.",
+        fixes: [
+          {
+            rank: 1,
+            title: "Make the public page readable to search and AI crawlers",
+            impact: "blocked",
+            effort: "medium",
+            exactFix: "allow",
+            evidence: "HTTP 403",
+          },
+        ],
+      }),
+      null,
+    );
+    const text = JSON.stringify(brief);
+    assert.match(brief.bottomLine[0], /security settings blocked this automated visibility check/);
+    assert.match(brief.bottomLine[1], /confirming with your web person/);
+    assert.match(brief.checklist[0]?.detail ?? "", /security settings blocked this automated visibility check/);
+    assert.match(brief.fixes[0]?.found ?? "", /security settings blocked this automated visibility check/);
+    assert.match(brief.fixes[0]?.todo ?? "", /search tools and AI assistants aren't being blocked too/);
+    assert.doesNotMatch(text, /did not open cleanly|Google are blocked|all search tools/i);
+    assert.doesNotMatch(text, /HTTP 403|WAF|Googlebot|crawler/i);
+
+    const challenge = buildPlainBrief(
+      auditFixture({
+        status: 503,
+        htmlParsed: false,
+        pageNote: "The response looks like a bot-challenge interstitial rather than the public page HTML.",
+        fixes: [
+          {
+            rank: 1,
+            title: "Make the public page readable to search and AI crawlers",
+            impact: "blocked",
+            effort: "medium",
+            exactFix: "allow",
+            evidence: "challenge",
+          },
+        ],
+      }),
+      null,
+    );
+    assert.match(challenge.bottomLine[0], /security settings blocked this automated visibility check/);
+  });
+
+  it("excludes confirmation and thank-you pages from key-page selection", () => {
+    const picked = pickSubpageUrls({
+      homepageUrl: "https://www.zenblossombodywork.com/",
+      domain: "zenblossombodywork.com",
+      homepageHtml: `<a href="/booking-confirmation">Thanks</a><a href="/pricing">Pricing</a><a href="/about-us">About</a>`,
+      sitemapXml: sitemap([
+        "https://www.zenblossombodywork.com/booking-confirmation",
+        "https://www.zenblossombodywork.com/order-confirmation",
+        "https://www.zenblossombodywork.com/thank-you",
+        "https://www.zenblossombodywork.com/thanks",
+        "https://www.zenblossombodywork.com/confirmation",
+        "https://www.zenblossombodywork.com/receipt",
+        "https://www.zenblossombodywork.com/success",
+        "https://www.zenblossombodywork.com/pricing",
+        "https://www.zenblossombodywork.com/about-us",
+        "https://www.zenblossombodywork.com/contact",
+      ]),
+      extraSitemapXml: [],
+    });
+    assert.equal(
+      picked.some((url) => /booking-confirmation|order-confirmation|thank-you|\/thanks|confirmation|receipt|\/success/i.test(url)),
+      false,
+    );
+    assert.ok(picked.some((url) => url.includes("/pricing")));
+    assert.ok(picked.some((url) => url.includes("/about-us")));
   });
 });

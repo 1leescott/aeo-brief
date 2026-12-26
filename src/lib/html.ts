@@ -68,6 +68,7 @@ export type ParsedHtml = {
   h2: string[];
   questionHeadings: string[];
   faqPresent: boolean;
+  socialLinksVisible: boolean;
   images: { total: number; missingAlt: number; emptyAlt: number; boilerplateAlt: number; samples: string[] };
   text: string;
 };
@@ -174,6 +175,10 @@ export function parseHtml(html: string, pageUrl: string): ParsedHtml {
     $("[itemtype*='FAQPage']").length > 0 ||
     questionHeadings.length >= 2 ||
     /frequently asked questions|\bfaqs?\b/i.test($("body").text());
+  const socialLinksVisible = $("a[href]").toArray().some((el) => {
+    const href = $(el).attr("href") ?? "";
+    return /(?:facebook\.com|instagram\.com|yelp\.com|google\.com\/maps|maps\.google\.|g\.page|maps\.app\.goo\.gl|linkedin\.com|twitter\.com|x\.com|tiktok\.com|nextdoor\.com|bbb\.org)/i.test(href);
+  });
 
   let missingAlt = 0;
   let emptyAlt = 0;
@@ -215,6 +220,7 @@ export function parseHtml(html: string, pageUrl: string): ParsedHtml {
     h2,
     questionHeadings,
     faqPresent,
+    socialLinksVisible,
     images: { total: imgs.length, missingAlt, emptyAlt, boilerplateAlt, samples },
     text,
   };

@@ -137,6 +137,7 @@ export type AuditResult = {
     h2: string[];
     questionHeadings: string[];
     faqPresent: boolean;
+    socialLinksVisible?: boolean;
     images: {
       total: number;
       missingAlt: number;

@@ -13,6 +13,25 @@ export function parseBusinessType(value: string | null | undefined): BusinessTyp
   return "general";
 }
 
+const POSTED_PRICE_NICHE =
+  /\b(salon|barber|studio|spa|nail|hair|restaurant|cafe|bakery|diner|menu|shop|store|ecommerce|e-commerce|retail)\b/i;
+const ESTIMATE_TRADE =
+  /\b(hvac|heating|cooling|air conditioning|furnace|plumb(?:ing|er)|electrical|electrician|roof(?:ing|er)|mechanical|auto repair|automotive|car care|mechanic|contractor|remodel(?:ing)?|landscap(?:e|ing)|tree service|pest control|exterminator|handyman|garage door)\b/i;
+
+export function expectsPostedPrices(
+  businessType: BusinessType | null | undefined,
+  niche: string | null,
+  businessName?: string | null,
+): boolean {
+  const text = `${niche ?? ""} ${businessName ?? ""}`;
+  if (POSTED_PRICE_NICHE.test(text)) return true;
+  if (businessType === "restaurant" || businessType === "ecommerce") return true;
+  if (businessType === "publisher") return false;
+  if (businessType === "local_service") return false;
+  if (ESTIMATE_TRADE.test(text)) return false;
+  return true;
+}
+
 export function inferBusinessType(niche: string | null, explicit?: string | null): BusinessType {
   if (explicit) return parseBusinessType(explicit);
   const n = (niche || "").toLowerCase();
